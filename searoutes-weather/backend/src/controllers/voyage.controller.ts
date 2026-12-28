@@ -20,6 +20,10 @@ export class VoyageController {
   private routeOptimizer = new RouteOptimizer();
   private fuelModelAdapter = new FuelModelAdapter();
 
+  // In-memory cache for Voyage evaluations (15 min TTL)
+  private static voyageCache = new Map<string, { timestamp: number; response: RouteResponse }>();
+  private readonly CACHE_TTL_MS = 15 * 60 * 1000;
+
   public getVoyage = async (req: Request, res: Response): Promise<void> => {
     try {
       const voyageRequest: VoyageRequest = req.body;
@@ -30,6 +34,15 @@ export class VoyageController {
       }
       if (voyageRequest.sourcePort === voyageRequest.destinationPort) {
         res.status(400).json({ error: 'source and destination cannot be identical' });
+        return;
+      }
+
+      // Check in-memory voyage cache
+      const dateKey = (voyageRequest.departureTimestamp || new Date().toISOString()).slice(0, 13); // Group by hour
+      const cacheKey = `${voyageRequest.sourcePort}_${voyageRequest.destinationPort}_${voyageRequest.vesselSpeed || 'def'}_${voyageRequest.vesselDraft || 'def'}_${voyageRequest.avoidSeca}_${voyageRequest.avoidHra}_${dateKey}`;
+      const cached = VoyageController.voyageCache.get(cacheKey);
+      if (cached && (Date.now() - cached.timestamp < this.CACHE_TTL_MS)) {
+        res.status(200).json(cached.response);
         return;
       }
 
@@ -112,6 +125,16 @@ export class VoyageController {
           weatherResponse: null // Omitted to avoid bloating response with up to 3x payload
         }
       };
+
+      // Cache valid computed voyage response
+      VoyageController.voyageCache.set(cacheKey, {
+        timestamp: Date.now(),
+        response: routeResponse
+      });
+      if (VoyageController.voyageCache.size > 50) {
+        const oldestKey = VoyageController.voyageCache.keys().next().value;
+        if (oldestKey) VoyageController.voyageCache.delete(oldestKey);
+      }
 
       res.status(200).json(routeResponse);
     } catch (error: any) {

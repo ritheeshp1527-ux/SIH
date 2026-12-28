@@ -1,6 +1,6 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, Query
-from backend.app.models.vessel import Vessel
+from backend.app.models.vessel import Vessel, CustomVesselCreateRequest
 from backend.app.models.fuel import Fuel
 from backend.app.models.fuel_intelligence import (
     FuelEstimationRequest,
@@ -47,6 +47,31 @@ def list_fleet_vessels(
 ) -> List[Vessel]:
     """Returns available fleet vessels with propulsion specifications and fuel capabilities."""
     return service.get_vessels()
+
+@router.post(
+    "/vessels",
+    response_model=Vessel,
+    status_code=201,
+    summary="Register Custom Fleet Vessel"
+)
+def register_fleet_vessel(
+    request: CustomVesselCreateRequest,
+    service: FuelIntelligenceService = Depends(get_fuel_service)
+) -> Vessel:
+    """Onboards any user-defined vessel into the active fleet catalog for end-to-end voyage optimization."""
+    return service.register_custom_vessel(request)
+
+@router.delete(
+    "/vessels/{vessel_id}",
+    summary="Remove Custom Fleet Vessel"
+)
+def delete_fleet_vessel(
+    vessel_id: str,
+    service: FuelIntelligenceService = Depends(get_fuel_service)
+) -> dict:
+    """Deletes a user-registered custom vessel from the fleet catalog."""
+    service.delete_custom_vessel(vessel_id)
+    return {"status": "deleted", "vessel_id": vessel_id}
 
 @router.get(
     "/fuels",

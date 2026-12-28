@@ -79,7 +79,10 @@ export interface VoyageCandidate {
   deadline_datetime: string;
   deadline_margin_hours: number;
   fuel_consumption_tonnes: number;
+  propulsion_fuel_tonnes?: number;
+  aux_fuel_tonnes?: number;
   fuel_cost_usd: number;
+  charter_hire_cost_usd?: number;
   route_cost_usd: number;
   total_voyage_cost_usd: number;
   operational_co2_tonnes: number;
@@ -290,3 +293,52 @@ export interface OptimizationComparisonResponse {
   quantum_inspired_full_response: QuantumInspiredOptimizationResponse;
   scientific_summary: string;
 }
+
+// ==============================================================================
+// Milestone 5 Multi-Leg Corridor Optimization Types
+// ==============================================================================
+
+export interface MultiLegScheduleItem {
+  leg_id: string;
+  leg_name: string;
+  distance_nm: number;
+  is_eca: boolean;
+  speed_knots: number;
+  fuel_id: string;
+  fuel_name: string;
+  transit_hours: number;
+  cost_usd: number;
+  fuel_tonnes: number;
+  ghg_tonnes: number;
+}
+
+export interface MultiLegOptimizationRequest {
+  vessel_id?: string;
+  source_port_id?: string;
+  destination_port_id?: string;
+  cargo_weight_tonnes?: number;
+  departure_datetime?: string;
+  deadline_hours?: number;
+  candidate_speeds?: number[];
+  candidate_fuels?: string[];
+  solver_config?: SimulatedAnnealingConfig;
+}
+
+export interface MultiLegOptimizationResponse {
+  status: string;
+  vessel_id: string;
+  total_distance_nm: number;
+  total_transit_hours: number;
+  total_cost_usd: number;
+  total_fuel_tonnes: number;
+  total_ghg_tonnes: number;
+  deadline_hours: number;
+  schedule: MultiLegScheduleItem[];
+  solver_gap_pct: number;
+  model_gap_pct: number;
+  qubo_variables_count: number;
+  dp_states_evaluated: number;
+  eca_compliance_verified: boolean;
+  audit_trace: Record<string, any>;
+}
+

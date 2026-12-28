@@ -416,3 +416,143 @@ tr:hover td {
     radial-gradient(ellipse at 60% 100%, rgba(195, 232, 224, 0.4) 0%, transparent 55%),
     radial-gradient(ellipse at 90% 100%, rgba(190, 222, 240, 0.45) 0%, transparent 60%);
 }
+
+/* Embedded MapLibre Popups & Legend */
+.maplibregl-popup-content {
+  background: rgba(15, 23, 42, 0.94) !important;
+  color: #f8fafc !important;
+  border-radius: 10px !important;
+  padding: 14px 16px !important;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35) !important;
+}
+
+.maplibregl-popup-close-button {
+  color: #cbd5e1 !important;
+  font-size: 16px !important;
+  padding: 4px 8px !important;
+}
+
+.env-popup-header {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #38bdf8;
+  text-transform: uppercase;
+  margin-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  padding-bottom: 8px;
+}
+
+.env-popup-time {
+  font-size: 12px;
+  color: #e2e8f0;
+  margin-bottom: 16px;
+  line-height: 1.4;
+}
+
+.env-popup-section {
+  margin-bottom: 12px;
+}
+
+.env-popup-section:last-child {
+  margin-bottom: 0;
+}
+
+.env-popup-section-title {
+  font-size: 11px;
+  color: #94a3b8;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.env-popup-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.env-popup-label {
+  color: #cbd5e1;
+}
+
+.env-popup-value {
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.env-popup-value.na {
+  color: #94a3b8;
+  font-style: italic;
+  font-weight: 400;
+}
+
+.env-popup-note {
+  font-size: 11px;
+  color: #fbbf24;
+  margin-top: 8px;
+  font-style: italic;
+  display: block;
+}
+
+.map-legend {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px 14px;
+  pointer-events: none;
+  z-index: 10;
+  box-shadow: var(--shadow-sm);
+}
+
+.legend-title {
+  font-size: 11px;
+  font-weight: 800;
+  color: #0369a1;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.legend-item:last-child {
+  margin-bottom: 0;
+}
+
+.legend-swatch {
+  width: 16px;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.legend-swatch.route {
+  background: #0284c7;
+}
+
+.legend-swatch.point {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fcd34d;
+  border: 2px solid #0f172a;
+}
+
+.legend-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+}
+

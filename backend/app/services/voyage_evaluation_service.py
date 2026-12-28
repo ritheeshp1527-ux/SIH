@@ -98,6 +98,7 @@ class VoyageEvaluationService:
             route_id=route.id,
             vessel_id=vessel.id,
             speed_knots=speed_knots,
+            departure_datetime=departure_datetime,
             scenario_id=scenario_id
         )
         weather_resp = self.weather_service.assess_route(weather_req)
@@ -110,6 +111,8 @@ class VoyageEvaluationService:
                 rejection_categories.append("weather")
 
         sailing_time_hours = round(weather_resp.weather_adjusted_travel_time_hours, 2)
+        if sailing_time_hours <= 0.0 and route.total_distance_nm > 0.0:
+            sailing_time_hours = round(route.total_distance_nm / max(0.1, speed_knots), 2)
         effective_speed_knots = round(
             route.total_distance_nm / max(0.1, sailing_time_hours), 2
         ) if sailing_time_hours > 0 else speed_knots
@@ -143,16 +146,27 @@ class VoyageEvaluationService:
             cargo_weight_tonnes=cargo_weight_tonnes,
             sea_state=2  # Calm water reference baseline
         )
-        fuel_consumption_tonnes = round(baseline_fuel_calm * demo_env_factor, 2)
-        fuel_cost_usd = round(fuel_consumption_tonnes * fuel.price_per_tonne, 2)
+        propulsion_fuel_tonnes = round(baseline_fuel_calm * demo_env_factor, 2)
+
+        # Baseline auxiliary hotel & boiler consumption (hourly rate * total duration)
+        # Dimensional fix: (aux_fuel_tonnes_day / 24) * total_voyage_time_hours
+        aux_fuel_tonnes = round(vessel.hourly_aux_fuel * total_voyage_time_hours, 2)
+        total_fuel_consumption_tonnes = round(propulsion_fuel_tonnes + aux_fuel_tonnes, 2)
+
+        fuel_cost_usd = round(total_fuel_consumption_tonnes * fuel.price_per_tonne, 2)
         route_cost_usd = round(route.route_cost, 2)
-        total_voyage_cost_usd = round(fuel_cost_usd + route_cost_usd, 2)
+
+        # Charter hire / OPEX cost: hourly hire rate * total duration
+        charter_hire_cost_usd = round(vessel.hourly_hire_rate * total_voyage_time_hours, 2)
+
+        # Commercial total voyage cost: fuel + charter hire + tolls/port dues
+        total_voyage_cost_usd = round(fuel_cost_usd + charter_hire_cost_usd + route_cost_usd, 2)
 
         operational_co2_tonnes = round(
-            (fuel_consumption_tonnes * fuel.emission_factor_kg_co2_per_tonne) / 1000.0, 2
+            (total_fuel_consumption_tonnes * fuel.emission_factor_kg_co2_per_tonne) / 1000.0, 2
         )
         lifecycle_ghg_tonnes = round(
-            (fuel_consumption_tonnes * fuel.lifecycle_ghg_factor_kg_co2e_per_tonne) / 1000.0, 2
+            (total_fuel_consumption_tonnes * fuel.lifecycle_ghg_factor_kg_co2e_per_tonne) / 1000.0, 2
         )
 
         cargo_utilization_pct = round(
@@ -181,8 +195,11 @@ class VoyageEvaluationService:
             arrival_datetime=arrival_datetime,
             deadline_datetime=deadline_datetime,
             deadline_margin_hours=deadline_margin_hours,
-            fuel_consumption_tonnes=fuel_consumption_tonnes,
+            fuel_consumption_tonnes=total_fuel_consumption_tonnes,
+            propulsion_fuel_tonnes=propulsion_fuel_tonnes,
+            aux_fuel_tonnes=aux_fuel_tonnes,
             fuel_cost_usd=fuel_cost_usd,
+            charter_hire_cost_usd=charter_hire_cost_usd,
             route_cost_usd=route_cost_usd,
             total_voyage_cost_usd=total_voyage_cost_usd,
             operational_co2_tonnes=operational_co2_tonnes,

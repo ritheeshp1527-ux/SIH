@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from typing import List, Optional, Dict
 from fastapi import HTTPException
 
@@ -7,6 +8,7 @@ from backend.app.models.weather_intelligence import (
     RouteEnvironmentalAssessmentRequest,
     RouteEnvironmentalAssessmentResponse,
 )
+from backend.app.models.maritime_network import RouteSegment
 from backend.app.core.config import settings
 from backend.app.services.interfaces.weather_provider import WeatherProviderBase
 from backend.app.services.interfaces.route_provider import RouteProviderBase
@@ -75,8 +77,25 @@ class RouteEnvironmentalAssessmentService:
                 f"Commanded speed ({v_water} kts) exceeds vessel maximum operational speed ({vessel.max_speed_knots} kts)."
             )
 
-        for segment in route.segments:
-            cond = self.weather_provider.get_segment_condition(segment.id, scenario_id=request.scenario_id)
+        segments_to_evaluate = list(route.segments) if route.segments else [
+            RouteSegment(
+                id=f"{route.id}-seg-fallback",
+                from_node=route.origin_port_id,
+                to_node=route.destination_port_id,
+                distance_nm=max(0.1, route.total_distance_nm),
+                notes="Synthesized ocean transit corridor"
+            )
+        ]
+
+        current_timestamp: Optional[datetime] = request.departure_datetime
+
+        for segment in segments_to_evaluate:
+            seg_arrival_time = current_timestamp
+            cond = self.weather_provider.get_segment_condition(
+                segment.id,
+                scenario_id=request.scenario_id,
+                timestamp=seg_arrival_time
+            )
             if not cond:
                 # Default nominal calm condition
                 cond = SegmentEnvironmentalCondition(
@@ -179,6 +198,7 @@ class RouteEnvironmentalAssessmentService:
                 effective_speed_knots=round(v_ground, 2),
                 baseline_travel_time_hours=round(t_base, 2),
                 weather_adjusted_travel_time_hours=round(t_weather, 2),
+                arrival_datetime=seg_arrival_time,
                 demo_environmental_fuel_factor=demo_factor,
                 weather_fuel_factor=demo_factor,
                 condition=cond,
@@ -188,6 +208,10 @@ class RouteEnvironmentalAssessmentService:
                 warnings=seg_warnings,
             )
             segment_assessments.append(assessment)
+
+            # Advance arrival timestamp for next downstream segment
+            if current_timestamp is not None:
+                current_timestamp = current_timestamp + timedelta(hours=t_weather)
 
         # Route-level aggregations
         total_distance = sum(s.distance_nm for s in segment_assessments)

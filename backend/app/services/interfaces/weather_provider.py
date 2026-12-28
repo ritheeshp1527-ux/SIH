@@ -26,7 +26,8 @@ class WeatherProviderBase(ABC):
     def get_segment_condition(
         self,
         segment_id: str,
-        scenario_id: Optional[str] = None
+        scenario_id: Optional[str] = None,
+        timestamp: Optional[datetime] = None
     ) -> Optional[SegmentEnvironmentalCondition]:
         """
         Retrieves simulated environmental condition for a specific route segment.

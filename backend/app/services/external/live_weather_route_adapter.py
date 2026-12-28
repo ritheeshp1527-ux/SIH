@@ -12,6 +12,7 @@ from backend.app.models.live_weather_route import (
     NormalizedRouteOptimization,
 )
 from backend.app.services.fuel_intelligence_service import FuelIntelligenceService
+from backend.app.services.external.inprocess_searoutes_weather import InProcessSeaRoutesWeatherEngine
 
 logger = logging.getLogger("maritime.live_weather_adapter")
 
@@ -76,10 +77,18 @@ class LiveWeatherRouteAdapter:
         service_url: Optional[str] = None,
         fuel_service: Optional[FuelIntelligenceService] = None,
         http_client: Optional[httpx.Client] = None,
+        use_inprocess: Optional[bool] = None,
     ):
         self.service_url = (service_url or settings.SEAROUTES_SERVICE_URL).rstrip("/")
         self.fuel_service = fuel_service or FuelIntelligenceService()
         self._client = http_client
+        # Default to in-process engine unless an explicit HTTP client or custom service_url was injected
+        if use_inprocess is not None:
+            self._use_inprocess = use_inprocess
+        else:
+            self._use_inprocess = (http_client is None and service_url is None)
+        self._inprocess_engine = InProcessSeaRoutesWeatherEngine()
+        self._voyage_cache: Dict[str, Any] = {}
 
     def evaluate_live_voyage(self, request: LiveVoyageRequest) -> LiveVoyageResponse:
         """
@@ -125,61 +134,86 @@ class LiveWeatherRouteAdapter:
         if request.avoid_hra is not None:
             ref_payload["avoidHra"] = request.avoid_hra
 
-        logger.info(
-            "Dispatching live voyage evaluation: %s -> %s (resolved %s -> %s) to %s/api/voyage",
-            request.source_port,
-            request.destination_port,
-            src_locode,
-            dst_locode,
-            self.service_url,
-        )
+        cache_key = f"{src_locode}_{dst_locode}_{vessel_speed}_{vessel_draft}_{request.avoid_seca}_{request.avoid_hra}_{request.departure_datetime or ''}"
+        if cache_key in self._voyage_cache:
+            logger.info("Serving live voyage evaluation from in-memory cache for %s -> %s", src_locode, dst_locode)
+            return self._voyage_cache[cache_key]
 
-        # 4. Dispatch HTTP Request to internal searoutes-weather service
-        endpoint_url = f"{self.service_url}/api/voyage"
-        try:
-            if self._client is not None:
-                response = self._client.post(endpoint_url, json=ref_payload, timeout=25.0)
-            else:
-                with httpx.Client(timeout=25.0) as client:
-                    response = client.post(endpoint_url, json=ref_payload)
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException, httpx.NetworkError) as net_err:
-            logger.error("Failed to connect to reference engine at %s: %s", endpoint_url, str(net_err))
-            raise ReferenceServiceUnavailableException(
-                f"Live maritime routing/weather service unavailable at {self.service_url}"
-            ) from net_err
-
-        if response.status_code == 400:
-            err_detail = "Route generation failed"
+        if self._use_inprocess:
+            logger.info(
+                "Executing in-process live voyage evaluation: %s -> %s (resolved %s -> %s)",
+                request.source_port,
+                request.destination_port,
+                src_locode,
+                dst_locode,
+            )
             try:
-                err_data = response.json()
-                err_detail = err_data.get("error", err_detail)
-            except Exception:
-                pass
-            logger.warning("Reference engine rejected request (%s -> %s): %s", src_locode, dst_locode, err_detail)
-            raise ReferenceBadRequestException(err_detail)
-
-        if response.status_code != 200:
-            logger.error(
-                "Reference engine returned unexpected HTTP %s from %s: %s",
-                response.status_code,
-                endpoint_url,
-                response.text,
+                data = self._inprocess_engine.evaluate_voyage(ref_payload)
+            except ValueError as bad_req_err:
+                raise ReferenceBadRequestException(str(bad_req_err)) from bad_req_err
+            except Exception as eng_err:
+                logger.error("In-process SeaRoutes/Weather engine failed: %s", eng_err)
+                raise ReferenceServiceUnavailableException(
+                    f"In-process maritime routing/weather engine error: {eng_err}"
+                ) from eng_err
+        else:
+            logger.info(
+                "Dispatching live voyage evaluation: %s -> %s (resolved %s -> %s) to %s/api/voyage",
+                request.source_port,
+                request.destination_port,
+                src_locode,
+                dst_locode,
+                self.service_url,
             )
-            raise ReferenceServiceUnavailableException(
-                f"Live maritime routing/weather service error (HTTP {response.status_code})"
-            )
 
-        data = response.json()
-        logger.info("Successfully received live voyage response from reference engine")
+            # 4. Dispatch HTTP Request to internal searoutes-weather service
+            endpoint_url = f"{self.service_url}/api/voyage"
+            try:
+                if self._client is not None:
+                    response = self._client.post(endpoint_url, json=ref_payload, timeout=25.0)
+                else:
+                    with httpx.Client(timeout=25.0) as client:
+                        response = client.post(endpoint_url, json=ref_payload)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException, httpx.NetworkError) as net_err:
+                logger.error("Failed to connect to reference engine at %s: %s", endpoint_url, str(net_err))
+                raise ReferenceServiceUnavailableException(
+                    f"Live maritime routing/weather service unavailable at {self.service_url}"
+                ) from net_err
+
+            if response.status_code == 400:
+                err_detail = "Route generation failed"
+                try:
+                    err_data = response.json()
+                    err_detail = err_data.get("error", err_detail)
+                except Exception:
+                    pass
+                logger.warning("Reference engine rejected request (%s -> %s): %s", src_locode, dst_locode, err_detail)
+                raise ReferenceBadRequestException(err_detail)
+
+            if response.status_code != 200:
+                logger.error(
+                    "Reference engine returned unexpected HTTP %s from %s: %s",
+                    response.status_code,
+                    endpoint_url,
+                    response.text,
+                )
+                raise ReferenceServiceUnavailableException(
+                    f"Live maritime routing/weather service error (HTTP {response.status_code})"
+                )
+
+            data = response.json()
+            logger.info("Successfully received live voyage response from reference engine")
 
         # 5. Normalize Response with strict Null preservation
-        return self._normalize_response(
+        normalized = self._normalize_response(
             raw_data=data,
             source_port=request.source_port,
             destination_port=request.destination_port,
             source_locode=src_locode,
             destination_locode=dst_locode,
         )
+        self._voyage_cache[cache_key] = normalized
+        return normalized
 
     def _normalize_response(
         self,
@@ -226,6 +260,7 @@ class LiveWeatherRouteAdapter:
                         storm_flag=pt.get("stormFlag"),
                         weather_risk_level=pt.get("weatherRiskLevel"),
                         visibility_m=pt.get("visibility"),
+                        is_climatology=pt.get("isClimatology", False),
                     )
                 )
 

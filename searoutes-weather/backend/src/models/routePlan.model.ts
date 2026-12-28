@@ -54,4 +54,5 @@ export interface EnvironmentalPoint {
   stormFlag?: boolean;
   weatherRiskLevel?: 'LOW' | 'MODERATE' | 'HIGH' | 'CRITICAL' | null;
   visibility?: number | null;
+  isClimatology?: boolean;
 }

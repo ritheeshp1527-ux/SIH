@@ -68,3 +68,9 @@ frontend/dist-test/
 
 # Backend compiled response cache
 backend_response.json
+
+# Intermediate working directories & credentials
+.tmp/
+credentials.json
+token.json
+

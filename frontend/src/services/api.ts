@@ -2,6 +2,7 @@ import {
   HealthStatus,
   PipelineMeta,
   Vessel,
+  CustomVesselCreateRequest,
   Fuel,
   ScenarioPreset,
   FuelEstimationRequest,
@@ -27,6 +28,8 @@ import {
   WorkflowOptimizationResponse,
   LiveVoyageRequest,
   LiveVoyageResponse,
+  MultiLegOptimizationRequest,
+  MultiLegOptimizationResponse,
 } from '../types';
 
 const API_BASE = '/api/v1';
@@ -60,6 +63,33 @@ export async function fetchVessels(): Promise<Vessel[]> {
     throw new Error(`Failed to fetch fleet vessels: ${response.status}`);
   }
   return response.json();
+}
+
+export async function createCustomVessel(request: CustomVesselCreateRequest): Promise<Vessel> {
+  const response = await fetch(`${API_BASE}/fuel/vessels`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(request),
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody.detail || `Failed to register custom vessel: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function deleteCustomVessel(vesselId: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/fuel/vessels/${encodeURIComponent(vesselId)}`, {
+    method: 'DELETE',
+    headers: { 'Accept': 'application/json' },
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody.detail || `Failed to delete custom vessel: ${response.status}`);
+  }
 }
 
 export async function fetchFuels(port?: string, allowFallback?: boolean): Promise<Fuel[]> {
@@ -129,6 +159,12 @@ export async function fetchGlobalPorts(): Promise<Port[]> {
         country: (info as any).country,
         longitude: (info as any).coordinates[0],
         latitude: (info as any).coordinates[1],
+        draft_limit_m: 20,
+        max_vessel_capacity_tonnes: 100000,
+        fuel_availability: ['VLSFO', 'MGO'],
+        shore_power_available: false,
+        port_cost: 0,
+        typical_wait_hours: 0,
       });
     }
     return ports;
@@ -352,3 +388,33 @@ export async function fetchSampleWorkflowRequest(): Promise<WorkflowOptimization
   }
   return response.json();
 }
+
+// Multi-Leg Corridor Optimization Endpoints
+export async function runMultiLegOptimization(
+  request: MultiLegOptimizationRequest
+): Promise<MultiLegOptimizationResponse> {
+  const response = await fetch(`${API_BASE}/optimization/multileg`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    },
+    body: JSON.stringify(request),
+  });
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({}));
+    throw new Error(errorBody.detail || `Multi-leg optimization failed with status ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function fetchSampleMultiLegRequest(): Promise<MultiLegOptimizationRequest> {
+  const response = await fetch(`${API_BASE}/optimization/multileg/sample-request`, {
+    headers: { 'Accept': 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch sample multi-leg request: ${response.status}`);
+  }
+  return response.json();
+}
+

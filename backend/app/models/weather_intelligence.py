@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field, model_validator
 
@@ -47,6 +48,7 @@ class SegmentEnvironmentalAssessment(BaseModel):
     effective_speed_knots: float = Field(..., description="Resultant navigational speed over ground (SOG = STW + Current)")
     baseline_travel_time_hours: float = Field(..., description="Calm-water transit time at commanded speed (hours)")
     weather_adjusted_travel_time_hours: float = Field(..., description="Transit time accounting for speed over ground (hours)")
+    arrival_datetime: Optional[datetime] = Field(default=None, description="Estimated timestamp of vessel arrival at this segment")
     
     demo_environmental_fuel_factor: float = Field(
         ...,
@@ -82,6 +84,11 @@ class RouteEnvironmentalAssessmentRequest(BaseModel):
     route_id: str = Field(..., description="Route identifier", examples=["RT-SG-RTM-SUEZ"])
     vessel_id: str = Field(..., description="Fleet vessel identifier", examples=["VES-001"])
     speed_knots: float = Field(default=14.0, gt=0.0, description="Commanded speed through water in knots", examples=[14.0])
+    departure_datetime: Optional[datetime] = Field(
+        default=None,
+        description="Voyage departure timestamp for dynamic time-aligned environmental assessment",
+        examples=["2026-10-15T08:00:00Z"]
+    )
     scenario_id: Optional[str] = Field(
         None,
         description="Optional presentation scenario override (e.g. 'scenario-a-favorable-current', 'scenario-d-storm')",

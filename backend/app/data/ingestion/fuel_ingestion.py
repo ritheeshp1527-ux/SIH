@@ -295,6 +295,8 @@ class FuelEmissionIngestionService:
 
             raw_fuels = row.get("fuel_options", "")
             fuel_opts = [f.strip().upper() for f in raw_fuels.split(",") if f.strip()]
+            hire = float(row.get("charter_hire_usd_day", 25000.0))
+            aux = float(row.get("aux_fuel_tonnes_day", 3.0))
 
             vessel = Vessel(
                 id=v_id,
@@ -305,7 +307,9 @@ class FuelEmissionIngestionService:
                 max_speed_knots=max_speed,
                 engine_power_kw=power,
                 design_draft_m=draft,
-                fuel_options=fuel_opts
+                fuel_options=fuel_opts,
+                charter_hire_usd_day=hire,
+                aux_fuel_tonnes_day=aux
             )
             vessels[vessel.id] = vessel
 

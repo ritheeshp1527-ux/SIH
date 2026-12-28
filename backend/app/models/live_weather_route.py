@@ -37,6 +37,7 @@ class NormalizedEnvironmentalPoint(BaseModel):
     storm_flag: Optional[bool] = None
     weather_risk_level: Optional[str] = None
     visibility_m: Optional[float] = None
+    is_climatology: Optional[bool] = False
 
 class NormalizedRouteOptimization(BaseModel):
     """

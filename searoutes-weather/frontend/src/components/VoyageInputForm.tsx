@@ -16,7 +16,7 @@ export const VoyageInputForm: React.FC<VoyageInputFormProps> = ({ onSubmit, isLo
         : new Date().toISOString().slice(0, 16),
       vesselImo: params.get('vesselImo') || '',
       vesselDraft: params.get('vesselDraft') || '',
-      vesselSpeed: params.get('vesselSpeed') || '',
+      vesselSpeed: params.get('vesselSpeed') || '14',
       avoidSeca: params.get('avoidSeca') === 'true',
       avoidHra: params.get('avoidHra') === 'true',
     };

@@ -79,7 +79,33 @@ export const MapLibreViewer: React.FC<MapLibreViewerProps> = ({ routePlan }) => 
         }
       });
 
-      // Phase 5B: Wind Visualization Layer
+      // Register crisp directional arrow icon for wind vector rendering (SDF allows dynamic tinting)
+      const arrowSize = 48;
+      const arrowCanvas = document.createElement('canvas');
+      arrowCanvas.width = arrowSize;
+      arrowCanvas.height = arrowSize;
+      const ctx = arrowCanvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        // Crisp vector arrow pointing upwards
+        ctx.moveTo(arrowSize / 2, 6);
+        ctx.lineTo(arrowSize / 2 - 11, 22);
+        ctx.lineTo(arrowSize / 2 - 4, 19);
+        ctx.lineTo(arrowSize / 2 - 4, 42);
+        ctx.lineTo(arrowSize / 2 + 4, 42);
+        ctx.lineTo(arrowSize / 2 + 4, 19);
+        ctx.lineTo(arrowSize / 2 + 11, 22);
+        ctx.closePath();
+        ctx.fill();
+
+        const imgData = ctx.getImageData(0, 0, arrowSize, arrowSize);
+        if (!map.current?.hasImage('wind-arrow')) {
+          map.current?.addImage('wind-arrow', imgData, { sdf: true });
+        }
+      }
+
+      // Phase 5B: Wind Direction Vector Layer
       map.current?.addLayer({
         id: 'env-wind-layer',
         type: 'symbol',
@@ -92,20 +118,23 @@ export const MapLibreViewer: React.FC<MapLibreViewerProps> = ({ routePlan }) => 
           ['!=', ['get', 'windDirection'], null]
         ],
         layout: {
-          'text-field': '↑',
-          'text-rotate': ['+', ['get', 'windDirection'], 180],
-          'text-rotation-alignment': 'map',
-          'text-allow-overlap': true,
-          'text-size': [
+          'icon-image': 'wind-arrow',
+          'icon-rotate': ['+', ['get', 'windDirection'], 180],
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'icon-size': [
             'interpolate',
             ['linear'],
             ['get', 'windSpeed'],
-            0, 14,
-            50, 26
+            0, 0.45,
+            15, 0.65,
+            30, 0.85,
+            50, 1.15
           ]
         },
         paint: {
-          'text-color': [
+          'icon-color': [
             'interpolate',
             ['linear'],
             ['get', 'windSpeed'],
@@ -114,59 +143,66 @@ export const MapLibreViewer: React.FC<MapLibreViewerProps> = ({ routePlan }) => 
             30, '#f97316', // Orange (strong)
             50, '#ef4444'  // Red (gale/storm)
           ],
-          'text-halo-color': '#0f172a',
-          'text-halo-width': 1.5
+          'icon-opacity': 0.95
         }
       });
     });
   }, []);
 
   useEffect(() => {
-    // If we have a route passed in from the backend (no fake data)
     if (!map.current || !routePlan || !routePlan.routes || routePlan.routes.length === 0) return;
 
-    const primaryRoute = routePlan.routes.find((r: any) => r.isPrimary) || routePlan.routes[0];
-    
-    if (primaryRoute && primaryRoute.geometry) {
-      const source: any = map.current.getSource('route');
-      if (source) {
-        source.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: primaryRoute.geometry
-        });
-        
-        const coordinates = primaryRoute.geometry.coordinates;
-        if (coordinates && coordinates.length > 0) {
+    const updateLayers = () => {
+      if (!map.current) return;
+      const primaryRoute = routePlan.routes.find((r: any) => r.isPrimary) || routePlan.routes[0];
+      
+      if (primaryRoute && primaryRoute.geometry) {
+        const source: any = map.current.getSource('route');
+        if (source) {
+          source.setData({
+            type: 'Feature',
+            properties: {},
+            geometry: primaryRoute.geometry
+          });
+          
+          const coordinates = primaryRoute.geometry.coordinates;
+          if (coordinates && coordinates.length > 0) {
             const bounds = new maplibregl.LngLatBounds(
-                coordinates[0] as [number, number],
-                coordinates[0] as [number, number]
+              coordinates[0] as [number, number],
+              coordinates[0] as [number, number]
             );
             
             for (const coord of coordinates) {
-                bounds.extend(coord as [number, number]);
+              bounds.extend(coord as [number, number]);
             }
             
             map.current.fitBounds(bounds, { padding: 50 });
+          }
+        }
+        
+        if (primaryRoute.environmentalPoints) {
+          const pointsSource: any = map.current.getSource('env-points');
+          if (pointsSource) {
+            pointsSource.setData({
+              type: 'FeatureCollection',
+              features: primaryRoute.environmentalPoints.map((pt: any) => ({
+                type: 'Feature',
+                properties: pt,
+                geometry: {
+                  type: 'Point',
+                  coordinates: [pt.longitude, pt.latitude]
+                }
+              }))
+            });
+          }
         }
       }
-      
-      if (primaryRoute.environmentalPoints) {
-         const pointsSource: any = map.current.getSource('env-points');
-         if (pointsSource) {
-            pointsSource.setData({
-                type: 'FeatureCollection',
-                features: primaryRoute.environmentalPoints.map((pt: any) => ({
-                    type: 'Feature',
-                    properties: pt,
-                    geometry: {
-                        type: 'Point',
-                        coordinates: [pt.longitude, pt.latitude]
-                    }
-                }))
-            });
-         }
-      }
+    };
+
+    if (map.current.loaded()) {
+      updateLayers();
+    } else {
+      map.current.once('load', updateLayers);
     }
   }, [routePlan]);
 

@@ -174,31 +174,39 @@ class ComparativeAnalysisService:
     def _calculate_pareto_front(self, candidates: List[VoyageCandidate]) -> List[VoyageCandidate]:
         """
         Calculates the non-dominated Pareto front over the finite feasible candidate set.
-        Objectives to minimize:
+        Evaluates true 4-objective Pareto dominance across:
         1. total_voyage_cost_usd
         2. total_voyage_time_hours
         3. fuel_consumption_tonnes
-        4. operational_co2_tonnes
-        5. lifecycle_ghg_tonnes
+        4. lifecycle_ghg_tonnes
 
-        Candidate A dominates B when:
-        A_k <= B_k for all k in {cost, time, fuel, co2, ghg} and
+        Candidate A dominates B (A ≻ B) when:
+        A_k <= B_k for all k in {cost, time, fuel, ghg} and
         A_k < B_k for at least one k.
         """
-        def get_obj(c: VoyageCandidate):
+        def get_obj(c: VoyageCandidate) -> Tuple[float, float, float, float]:
             return (
-                c.total_voyage_cost_usd,
-                c.total_voyage_time_hours,
-                c.fuel_consumption_tonnes,
-                c.operational_co2_tonnes,
-                c.lifecycle_ghg_tonnes
+                round(c.total_voyage_cost_usd, 2),
+                round(c.total_voyage_time_hours, 2),
+                round(c.fuel_consumption_tonnes, 2),
+                round(c.lifecycle_ghg_tonnes, 2)
             )
 
-        pareto: List[VoyageCandidate] = []
+        # 1. Deterministic deduplication: for identical objective vectors, keep candidate with min decision_id
+        unique_map: Dict[Tuple[float, float, float, float], VoyageCandidate] = {}
         for c in candidates:
+            obj = get_obj(c)
+            if obj not in unique_map or c.decision_id < unique_map[obj].decision_id:
+                unique_map[obj] = c
+
+        unique_candidates = list(unique_map.values())
+
+        # 2. Pairwise non-dominance evaluation
+        pareto: List[VoyageCandidate] = []
+        for c in unique_candidates:
             c_obj = get_obj(c)
             is_dominated = False
-            for other in candidates:
+            for other in unique_candidates:
                 if other.decision_id == c.decision_id:
                     continue
                 o_obj = get_obj(other)
@@ -208,9 +216,7 @@ class ComparativeAnalysisService:
                     break
             
             if not is_dominated:
-                # Discard candidates with identical objective vectors
-                if not any(get_obj(p) == c_obj for p in pareto):
-                    pareto.append(c)
+                pareto.append(c)
 
         # Deterministic sorting
         pareto.sort(key=lambda c: (c.total_voyage_cost_usd, c.total_voyage_time_hours, c.decision_id))

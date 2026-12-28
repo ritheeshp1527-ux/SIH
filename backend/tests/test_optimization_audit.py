@@ -105,9 +105,9 @@ def test_environmental_factor_single_application(optimizer, sg_rtm_request):
                 sea_state=2
             )
             
-            # Apply exactly once
-            expected_fuel = round(baseline_fuel_calm * best.demo_environmental_fuel_factor, 2)
-            assert expected_fuel == pytest.approx(best.fuel_consumption_tonnes, abs=0.02)
+            # Apply exactly once for propulsion fuel
+            expected_propulsion_fuel = round(baseline_fuel_calm * best.demo_environmental_fuel_factor, 2)
+            assert expected_propulsion_fuel == pytest.approx(best.propulsion_fuel_tonnes, abs=0.02)
 
 def test_decision_space_serialization():
     """6. Verify Phase 5 handoff serialization."""

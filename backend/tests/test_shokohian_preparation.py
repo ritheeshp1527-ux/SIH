@@ -17,6 +17,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from backend.app.data.prepare_shokohian import RAW_CSV_PATH
+pytestmark = pytest.mark.skipif(
+    not RAW_CSV_PATH.exists(),
+    reason="Raw Shokohian dataset not present on disk"
+)
+
 from backend.app.data.prepare_shokohian import (
     PROJECT_ROOT,
     RAW_CSV_PATH,

@@ -60,35 +60,71 @@ function StageParetoPlot({
 }) {
   if (!paretoFront || paretoFront.length === 0) return null;
 
-  const times = paretoFront.map((c) => c.total_voyage_time_hours);
-  const costs = paretoFront.map((c) => c.total_voyage_cost_usd);
+  const [projection, setProjection] = useState<'cost_time' | 'cost_ghg' | 'fuel_time'>('cost_time');
 
-  const minTime = Math.min(...times);
-  const maxTime = Math.max(...times);
-  const minCost = Math.min(...costs);
-  const maxCost = Math.max(...costs);
+  let getValX: (c: VoyageCandidate) => number;
+  let getValY: (c: VoyageCandidate) => number;
+  let formatValX: (v: number) => string;
+  let formatValY: (v: number) => string;
+  let labelX: string;
+  let labelY: string;
+  let titleStr: string;
+
+  if (projection === 'cost_ghg') {
+    getValX = (c) => c.lifecycle_ghg_tonnes;
+    getValY = (c) => c.total_voyage_cost_usd;
+    formatValX = (v) => `${formatNum(v, 0)}t`;
+    formatValY = (v) => formatMoney(v);
+    labelX = 'Lifecycle GHG Emissions (MT CO2e) →';
+    labelY = 'Total Voyage Cost (USD) →';
+    titleStr = 'Cost vs. Lifecycle GHG Projection';
+  } else if (projection === 'fuel_time') {
+    getValX = (c) => c.total_voyage_time_hours;
+    getValY = (c) => c.fuel_consumption_tonnes;
+    formatValX = (v) => `${formatNum(v, 0)}h`;
+    formatValY = (v) => `${formatNum(v, 0)} MT`;
+    labelX = 'Transit Duration (hours) →';
+    labelY = 'Fuel Consumption (MT) →';
+    titleStr = 'Fuel Consumption vs. Transit Duration Projection';
+  } else {
+    getValX = (c) => c.total_voyage_time_hours;
+    getValY = (c) => c.total_voyage_cost_usd;
+    formatValX = (v) => `${formatNum(v, 0)}h`;
+    formatValY = (v) => formatMoney(v);
+    labelX = 'Transit Duration (hours) →';
+    labelY = 'Total Voyage Cost (USD) →';
+    titleStr = 'Cost vs. Transit Duration Pareto Frontier';
+  }
+
+  const xVals = paretoFront.map(getValX);
+  const yVals = paretoFront.map(getValY);
+
+  const minX = Math.min(...xVals);
+  const maxX = Math.max(...xVals);
+  const minY = Math.min(...yVals);
+  const maxY = Math.max(...yVals);
 
   const padding = 65;
   const width = 720;
   const height = 310;
 
-  const timeRange = maxTime - minTime || 1;
-  const costRange = maxCost - minCost || 1;
+  const rangeX = maxX - minX || 1;
+  const rangeY = maxY - minY || 1;
 
-  const getX = (time: number) => padding + ((time - minTime) / timeRange) * (width - 2 * padding);
-  const getY = (cost: number) => height - padding - ((cost - minCost) / costRange) * (height - 2 * padding);
+  const getX = (val: number) => padding + ((val - minX) / rangeX) * (width - 2 * padding);
+  const getY = (val: number) => height - padding - ((val - minY) / rangeY) * (height - 2 * padding);
 
-  // Sort pareto solutions by duration ascending to draw the non-dominated frontier curve
-  const sortedFront = [...paretoFront].sort((a, b) => a.total_voyage_time_hours - b.total_voyage_time_hours);
+  // Sort pareto solutions by X ascending to trace the frontier projection curve
+  const sortedFront = [...paretoFront].sort((a, b) => getValX(a) - getValX(b));
   const frontierPath =
     sortedFront.length > 1
       ? sortedFront
-          .map((c, i) => `${i === 0 ? 'M' : 'L'} ${getX(c.total_voyage_time_hours).toFixed(1)} ${getY(c.total_voyage_cost_usd).toFixed(1)}`)
+          .map((c, i) => `${i === 0 ? 'M' : 'L'} ${getX(getValX(c)).toFixed(1)} ${getY(getValY(c)).toFixed(1)}`)
           .join(' ')
       : '';
 
-  const midTime = (minTime + maxTime) / 2;
-  const midCost = (minCost + maxCost) / 2;
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
 
   return (
     <div
@@ -103,18 +139,72 @@ function StageParetoPlot({
       id="stage-pareto-scatter-container"
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <h4 style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--accent-ocean, #1F5A85)', margin: 0 }}>
-          Cost vs. Transit Duration Pareto Frontier ({paretoFront.length} Non-Dominated Solutions)
-        </h4>
-        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary, #4C6D87)' }}>
-          Frontier Bounds: Cost [{formatMoney(minCost)} – {formatMoney(maxCost)}] &bull; Time [{formatNum(minTime)}h – {formatNum(maxTime)}h]
+        <div>
+          <h4 style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--accent-ocean, #1F5A85)', margin: 0 }}>
+            {titleStr} ({paretoFront.length} Non-Dominated Solutions)
+          </h4>
+          <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary, #4C6D87)', marginTop: '0.2rem' }}>
+            Bounds: X [{formatValX(minX)} – {formatValX(maxX)}] &bull; Y [{formatValY(minY)} – {formatValY(maxY)}]
+          </div>
+        </div>
+
+        {/* 4D Projection Dimension Selector */}
+        <div style={{ display: 'flex', gap: '0.4rem', background: '#EAF2F7', padding: '0.25rem', borderRadius: '6px' }}>
+          <button
+            type="button"
+            onClick={() => setProjection('cost_time')}
+            style={{
+              padding: '0.3rem 0.65rem',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              borderRadius: '4px',
+              border: 'none',
+              cursor: 'pointer',
+              background: projection === 'cost_time' ? 'var(--accent-ocean, #1F5A85)' : 'transparent',
+              color: projection === 'cost_time' ? '#FFFFFF' : 'var(--text-secondary, #4C6D87)',
+            }}
+          >
+            ⏱️ Cost vs Time
+          </button>
+          <button
+            type="button"
+            onClick={() => setProjection('cost_ghg')}
+            style={{
+              padding: '0.3rem 0.65rem',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              borderRadius: '4px',
+              border: 'none',
+              cursor: 'pointer',
+              background: projection === 'cost_ghg' ? 'var(--accent-ocean, #1F5A85)' : 'transparent',
+              color: projection === 'cost_ghg' ? '#FFFFFF' : 'var(--text-secondary, #4C6D87)',
+            }}
+          >
+            🌿 Cost vs GHG
+          </button>
+          <button
+            type="button"
+            onClick={() => setProjection('fuel_time')}
+            style={{
+              padding: '0.3rem 0.65rem',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              borderRadius: '4px',
+              border: 'none',
+              cursor: 'pointer',
+              background: projection === 'fuel_time' ? 'var(--accent-ocean, #1F5A85)' : 'transparent',
+              color: projection === 'fuel_time' ? '#FFFFFF' : 'var(--text-secondary, #4C6D87)',
+            }}
+          >
+            ⛽ Fuel vs Time
+          </button>
         </div>
       </div>
 
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" height="260" style={{ overflow: 'visible' }} role="img" aria-label="Pareto Trade-off Scatter Plot">
         {/* Subtle background grid lines */}
-        <line x1={padding} y1={getY(midCost)} x2={width - padding} y2={getY(midCost)} stroke="#DCEAF3" strokeDasharray="3 3" />
-        <line x1={getX(midTime)} y1={padding} x2={getX(midTime)} y2={height - padding} stroke="#DCEAF3" strokeDasharray="3 3" />
+        <line x1={padding} y1={getY(midY)} x2={width - padding} y2={getY(midY)} stroke="#DCEAF3" strokeDasharray="3 3" />
+        <line x1={getX(midX)} y1={padding} x2={getX(midX)} y2={height - padding} stroke="#DCEAF3" strokeDasharray="3 3" />
 
         {/* Primary Axes */}
         <line x1={padding} y1={padding} x2={padding} y2={height - padding} stroke="#9BBECF" strokeWidth={1.5} />
@@ -122,23 +212,23 @@ function StageParetoPlot({
 
         {/* X Ticks & Labels */}
         <line x1={padding} y1={height - padding} x2={padding} y2={height - padding + 5} stroke="#9BBECF" />
-        <text x={padding} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatNum(minTime, 0)}h</text>
+        <text x={padding} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatValX(minX)}</text>
 
-        <line x1={getX(midTime)} y1={height - padding} x2={getX(midTime)} y2={height - padding + 5} stroke="#9BBECF" />
-        <text x={getX(midTime)} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatNum(midTime, 0)}h</text>
+        <line x1={getX(midX)} y1={height - padding} x2={getX(midX)} y2={height - padding + 5} stroke="#9BBECF" />
+        <text x={getX(midX)} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatValX(midX)}</text>
 
         <line x1={width - padding} y1={height - padding} x2={width - padding} y2={height - padding + 5} stroke="#9BBECF" />
-        <text x={width - padding} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatNum(maxTime, 0)}h</text>
+        <text x={width - padding} y={height - padding + 16} fontSize="10" textAnchor="middle" fill="var(--text-secondary, #4C6D87)">{formatValX(maxX)}</text>
 
         {/* Y Ticks & Labels */}
         <line x1={padding - 5} y1={height - padding} x2={padding} y2={height - padding} stroke="#9BBECF" />
-        <text x={padding - 8} y={height - padding + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatMoney(minCost)}</text>
+        <text x={padding - 8} y={height - padding + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatValY(minY)}</text>
 
-        <line x1={padding - 5} y1={getY(midCost)} x2={padding} y2={getY(midCost)} stroke="#9BBECF" />
-        <text x={padding - 8} y={getY(midCost) + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatMoney(midCost)}</text>
+        <line x1={padding - 5} y1={getY(midY)} x2={padding} y2={getY(midY)} stroke="#9BBECF" />
+        <text x={padding - 8} y={getY(midY) + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatValY(midY)}</text>
 
         <line x1={padding - 5} y1={padding} x2={padding} y2={padding} stroke="#9BBECF" />
-        <text x={padding - 8} y={padding + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatMoney(maxCost)}</text>
+        <text x={padding - 8} y={padding + 4} fontSize="9.5" textAnchor="end" fill="var(--text-secondary, #4C6D87)">{formatValY(maxY)}</text>
 
         {/* Trade-off Frontier Connection Curve */}
         {frontierPath && (
@@ -184,8 +274,8 @@ function StageParetoPlot({
           return (
             <circle
               key={c.decision_id || i}
-              cx={getX(c.total_voyage_time_hours)}
-              cy={getY(c.total_voyage_cost_usd)}
+              cx={getX(getValX(c))}
+              cy={getY(getValY(c))}
               r={r}
               fill={fill}
               stroke={stroke}
@@ -193,7 +283,7 @@ function StageParetoPlot({
               style={{ cursor: 'pointer', transition: 'r 0.15s ease' }}
             >
               <title>
-                {`${c.decision_id}\nVessel: ${c.vessel_name}\nRoute: ${c.route_name}\nCost: ${formatMoney(c.total_voyage_cost_usd)}\nTime: ${formatNum(c.total_voyage_time_hours)}h\nFuel: ${formatNum(c.fuel_consumption_tonnes)}t\nCO₂: ${formatNum(c.operational_co2_tonnes)}t`}
+                {`${c.decision_id}\nVessel: ${c.vessel_name}\nRoute: ${c.route_name}\nCost: ${formatMoney(c.total_voyage_cost_usd)}\nTime: ${formatNum(c.total_voyage_time_hours)}h\nFuel: ${formatNum(c.fuel_consumption_tonnes)}t\nGHG: ${formatNum(c.lifecycle_ghg_tonnes)}t`}
               </title>
             </circle>
           );
@@ -201,35 +291,40 @@ function StageParetoPlot({
 
         {/* Axis Titles */}
         <text x={width / 2} y={height - 2} fontSize="11" textAnchor="middle" fill="var(--text-secondary, #4C6D87)" fontWeight="600">
-          Transit Duration (hours) →
+          {labelX}
         </text>
         <text x={16} y={height / 2} fontSize="11" textAnchor="middle" fill="var(--text-secondary, #4C6D87)" fontWeight="600" transform={`rotate(-90 16 ${height / 2})`}>
-          Total Voyage Cost (USD) →
+          {labelY}
         </text>
       </svg>
 
-      {/* Pareto Plot Legend */}
-      <div style={{ display: 'flex', justifyContent: 'center', gap: '1.25rem', fontSize: '0.76rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <div style={{ width: 11, height: 11, borderRadius: '50%', background: '#3FA48E', border: '1px solid #fff' }} />
-          <strong style={{ color: 'var(--text-primary, #13324B)' }}>Selected Priority Alternative</strong>
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
-          <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#1F5A85', border: '1px solid #fff' }} />
-          Classical Optimum
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
-          <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#7C5CBF', border: '1px solid #fff' }} />
-          Quantum-Inspired Solution
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
-          <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#8FAEC2' }} />
-          Pareto Non-Dominated
-        </span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
-          <div style={{ width: 18, height: 2, background: '#3884C7', borderTop: '1px dashed #3884C7' }} />
-          Non-Dominated Trade-off Frontier
-        </span>
+      {/* Pareto Plot Legend & 4D Projection Notice */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.74rem', marginTop: '0.75rem', flexWrap: 'wrap', gap: '0.75rem' }}>
+        <div style={{ display: 'flex', gap: '1.25rem', flexWrap: 'wrap' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ width: 11, height: 11, borderRadius: '50%', background: '#3FA48E', border: '1px solid #fff' }} />
+            <strong style={{ color: 'var(--text-primary, #13324B)' }}>Selected Alternative</strong>
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
+            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#1F5A85', border: '1px solid #fff' }} />
+            Classical Optimum
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
+            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#7C5CBF', border: '1px solid #fff' }} />
+            Quantum-Inspired
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
+            <div style={{ width: 10, height: 10, borderRadius: '50%', background: '#8FAEC2' }} />
+            4D Non-Dominated
+          </span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary, #4C6D87)' }}>
+            <div style={{ width: 18, height: 2, background: '#3884C7', borderTop: '1px dashed #3884C7' }} />
+            Non-Dominated Trade-off Frontier
+          </span>
+        </div>
+        <div style={{ color: 'var(--text-muted, #7E9BB0)', fontStyle: 'italic', fontSize: '0.72rem' }}>
+          * 4D Pareto set evaluated over Cost, Time, Fuel &amp; Lifecycle GHG.
+        </div>
       </div>
     </div>
   );

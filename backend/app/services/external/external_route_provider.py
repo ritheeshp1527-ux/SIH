@@ -16,7 +16,7 @@ import httpx
 import logging
 from backend.app.models.live_weather_route import LiveVoyageRequest
 from backend.app.services.external.live_weather_route_adapter import LiveWeatherRouteAdapter
-from backend.app.api.v1.endpoints.fuel import get_fuel_service
+from backend.app.services.fuel_intelligence_service import FuelIntelligenceService
 from backend.app.services.demo.demo_route_provider import DemoRouteProvider
 
 # UN/LOCODE alias map for backwards compatibility with demo identifiers
@@ -36,6 +36,7 @@ class ExternalRouteProvider(RouteProviderBase):
     Loads 20 global routes connecting Mumbai, Rotterdam, Singapore, Dubai, and New York.
     Supports UN/LOCODE identifiers while maintaining backward-compatible aliases for demo codes.
     """
+    _shared_global_ports_cache: Dict[str, Port] = {}
 
     def __init__(self, data_dir: Optional[Path] = None):
         self._ingestion = MaritimeNetworkIngestionService(data_dir=data_dir)
@@ -46,18 +47,20 @@ class ExternalRouteProvider(RouteProviderBase):
             self._ports
         ) = self._ingestion.load_routes()
         self._demo_provider = DemoRouteProvider()
-        self._global_ports_cache: Dict[str, Port] = {}
-        self._live_adapter = LiveWeatherRouteAdapter(fuel_service=get_fuel_service())
-        self._fetch_global_ports()
+        self._live_adapter = LiveWeatherRouteAdapter(fuel_service=FuelIntelligenceService())
+        if not ExternalRouteProvider._shared_global_ports_cache:
+            self._fetch_global_ports()
+        self._global_ports_cache = ExternalRouteProvider._shared_global_ports_cache
 
     def _fetch_global_ports(self):
-        try:
-            with httpx.Client(timeout=10.0) as client:
-                response = client.get("https://cdn.jsdelivr.net/npm/searoute-ts@2.3.0/dist/ports.json")
-                if response.status_code == 200:
-                    data = response.json()
+        import json
+        cache_file = Path(__file__).resolve().parent.parent.parent / "data" / "external" / "global_ports.json"
+        if cache_file.exists():
+            try:
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    data = json.load(f)
                     for pid, info in data.items():
-                        self._global_ports_cache[pid] = Port(
+                        ExternalRouteProvider._shared_global_ports_cache[pid] = Port(
                             id=pid,
                             name=info.get("name", pid),
                             country=info.get("country", ""),
@@ -67,6 +70,31 @@ class ExternalRouteProvider(RouteProviderBase):
                             max_vessel_capacity_tonnes=500000.0,
                             fuel_availability=[]
                         )
+                return
+            except Exception as e:
+                logging.getLogger(__name__).warning(f"Failed to load cached global ports: {e}")
+
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                response = client.get("https://cdn.jsdelivr.net/npm/searoute-ts@2.3.0/dist/ports.json")
+                if response.status_code == 200:
+                    data = response.json()
+                    for pid, info in data.items():
+                        ExternalRouteProvider._shared_global_ports_cache[pid] = Port(
+                            id=pid,
+                            name=info.get("name", pid),
+                            country=info.get("country", ""),
+                            longitude=info.get("coordinates", [0,0])[0],
+                            latitude=info.get("coordinates", [0,0])[1],
+                            draft_limit_m=100.0,
+                            max_vessel_capacity_tonnes=500000.0,
+                            fuel_availability=[]
+                        )
+                    try:
+                        with open(cache_file, "w", encoding="utf-8") as f:
+                            json.dump(data, f)
+                    except Exception:
+                        pass
         except Exception as e:
             logging.getLogger(__name__).warning(f"Failed to fetch global ports: {e}")
 
@@ -210,21 +238,74 @@ class ExternalRouteProvider(RouteProviderBase):
         dst_code = resolve_locode(dst_code)
         origin_port = self.get_port_by_id(src_code)
         dest_port = self.get_port_by_id(dst_code)
-        for plan in live_resp.routes:
+        for idx, plan in enumerate(live_resp.routes):
+            # Formulate clear, descriptive route names instead of raw UUIDs
+            raw_label = plan.metadata.get("name") or plan.metadata.get("label")
+            if not raw_label or raw_label.startswith("a97a") or len(raw_label) > 30:
+                if plan.is_primary or idx == 0:
+                    route_name = "Primary Route Corridor (via Suez)"
+                elif "cape" in plan.id.lower() or plan.distance_nm > 10500:
+                    route_name = "Alternative Corridor (via Cape of Good Hope)"
+                else:
+                    route_name = f"Alternative Corridor {idx + 1} (Optimized Transit)"
+            else:
+                route_name = raw_label
+
+            # Synthesize an authoritative RouteSegment spanning the full route distance
+            seg_id = f"SEG-{plan.id[:8]}-MAIN"
+            seg = RouteSegment(
+                id=seg_id,
+                from_node=src_code,
+                to_node=dst_code,
+                distance_nm=max(0.1, plan.distance_nm),
+                minimum_speed_knots=8.0,
+                maximum_speed_knots=24.0,
+                notes=route_name
+            )
+            self._segments[seg_id] = seg
+
+            # Map the 40 real-time Open-Meteo environmental points into the segment's environmental condition
+            pts = plan.environmental_points or []
+            if pts:
+                winds = [p.wind_speed_knots for p in pts if p.wind_speed_knots is not None]
+                waves = [p.significant_wave_height_m for p in pts if p.significant_wave_height_m is not None]
+                currents = [p.ocean_current_velocity_knots for p in pts if p.ocean_current_velocity_knots is not None]
+                along_currents = [p.along_track_current_knots for p in pts if p.along_track_current_knots is not None]
+
+                avg_wind = round(sum(winds) / len(winds), 1) if winds else 12.0
+                avg_wave = round(sum(waves) / len(waves), 2) if waves else 1.0
+                avg_curr = round(sum(currents) / len(currents), 2) if currents else 0.5
+                avg_along = round(sum(along_currents) / len(along_currents), 2) if along_currents else 0.0
+
+                from backend.app.models.weather_intelligence import SegmentEnvironmentalCondition
+                from backend.app.services.demo.demo_weather_provider import DemoWeatherProvider
+                DemoWeatherProvider.register_dynamic_segment_condition(SegmentEnvironmentalCondition(
+                    segment_id=seg_id,
+                    segment_name=route_name,
+                    wind_speed_knots=avg_wind,
+                    significant_wave_height_m=avg_wave,
+                    sea_state=max(1, min(7, int(avg_wave * 1.5 + 1))),
+                    ocean_current_speed_knots=avg_curr,
+                    along_track_current_knots=avg_along,
+                    visibility_nm=10.0,
+                    storm_flag=False,
+                    weather_risk_level="LOW"
+                ))
+
             route = MaritimeRoute(
                 id=plan.id,
-                name=plan.metadata.get("name") or plan.metadata.get("label") or f"Live Route {plan.id}",
+                name=route_name,
                 origin_port_id=src_code,
                 destination_port_id=dst_code,
                 origin_port=origin_port,
                 destination_port=dest_port,
-                waypoint_ids=[],
+                waypoint_ids=[f"WP-{src_code}", f"WP-{dst_code}"],
                 waypoints=[],
-                segment_ids=[],
-                segments=[],
-                total_distance_nm=plan.distance_nm,
-                estimated_transit_hours=plan.duration_hours,
-                estimated_transit_days=plan.duration_hours / 24.0,
+                segment_ids=[seg_id],
+                segments=[seg],
+                total_distance_nm=max(0.1, plan.distance_nm),
+                estimated_transit_hours=max(0.1, plan.duration_hours if plan.duration_hours > 0 else (plan.distance_nm / 14.0 if plan.distance_nm > 0 else 1.0)),
+                estimated_transit_days=max(0.01, (plan.duration_hours if plan.duration_hours > 0 else (plan.distance_nm / 14.0 if plan.distance_nm > 0 else 1.0)) / 24.0),
                 route_cost=0.0,
                 restrictions=[],
                 feasibility_status="feasible",

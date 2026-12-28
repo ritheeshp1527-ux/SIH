@@ -115,9 +115,12 @@ class VoyageCandidate(BaseModel):
     deadline_datetime: datetime
     deadline_margin_hours: float = Field(..., description="Hours before deadline (>0 meets deadline, <0 misses deadline)")
     fuel_consumption_tonnes: float = Field(..., description="Total bunker fuel consumed in metric tons")
+    propulsion_fuel_tonnes: Optional[float] = Field(None, description="Propulsion main engine fuel consumed in metric tons")
+    aux_fuel_tonnes: Optional[float] = Field(None, description="Auxiliary generator and hotel boiler fuel in metric tons")
     fuel_cost_usd: float = Field(..., description="Total fuel expenditure in USD")
+    charter_hire_cost_usd: float = Field(default=0.0, description="Vessel operating / charter hire cost over voyage (hire_rate * time)")
     route_cost_usd: float = Field(..., description="Canal tolls and port dues in USD")
-    total_voyage_cost_usd: float = Field(..., description="Sum of fuel cost and route transit fees")
+    total_voyage_cost_usd: float = Field(..., description="Commercial total voyage cost (fuel + hire + route fees)")
     operational_co2_tonnes: float = Field(..., description="Combustion CO2 emissions in metric tons")
     lifecycle_ghg_tonnes: float = Field(..., description="Well-to-Wake lifecycle GHG emissions in metric tons CO2e")
     cargo_utilization_pct: float = Field(..., description="Cargo weight as percentage of vessel deadweight capacity")
@@ -414,3 +417,70 @@ class OptimizationComparisonResponse(BaseModel):
         ...,
         description="Defensible comparison summary adhering strictly to neutral scientific terminology"
     )
+
+# ==============================================================================
+# Phase 7 / Milestone 5 Multi-Leg Corridor Optimization Models
+# ==============================================================================
+
+class MultiLegScheduleItem(BaseModel):
+    leg_id: str = Field(..., description="Corridor leg identifier (e.g. LEG-1)")
+    leg_name: str = Field(..., description="Geographic name of the passage corridor")
+    distance_nm: float = Field(..., description="Leg distance in nautical miles")
+    is_eca: bool = Field(..., description="True if leg traverses an IMO Emission Control Area")
+    speed_knots: float = Field(..., description="Assigned vessel speed on this leg")
+    fuel_id: str = Field(..., description="Assigned fuel type identifier")
+    fuel_name: str = Field(..., description="Descriptive fuel name")
+    transit_hours: float = Field(..., description="Duration of transit through this leg")
+    cost_usd: float = Field(..., description="Commercial cost allocated to this leg")
+    fuel_tonnes: float = Field(..., description="Fuel consumed on this leg in metric tons")
+    ghg_tonnes: float = Field(..., description="Lifecycle GHG emissions on this leg in metric tons CO2e")
+
+class MultiLegOptimizationRequest(BaseModel):
+    vessel_id: str = Field(default="VES-001", description="Assigned fleet vessel ID")
+    source_port_id: str = Field(default="PORT-SG", description="Origin port ID")
+    destination_port_id: str = Field(default="PORT-RTM", description="Destination port ID")
+    cargo_weight_tonnes: float = Field(default=60000.0, gt=0.0, description="Cargo payload weight in metric tons")
+    departure_datetime: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        description="Scheduled departure timestamp"
+    )
+    deadline_hours: float = Field(default=650.0, gt=0.0, description="Contractual voyage deadline in hours")
+    candidate_speeds: Optional[List[float]] = Field(
+        default=None,
+        description="Discrete speeds to evaluate (e.g. [12.0, 14.0, 16.0, 18.0]); defaults to grid"
+    )
+    candidate_fuels: Optional[List[str]] = Field(
+        default=None,
+        description="Candidate fuel IDs to evaluate; non-compliant fuels are pruned in ECAs"
+    )
+    solver_config: Optional[SimulatedAnnealingConfig] = Field(
+        default_factory=SimulatedAnnealingConfig,
+        description="Simulated annealing solver parameters"
+    )
+
+class MultiLegOptimizationResponse(BaseModel):
+    status: str = Field(default="multileg_optimization_complete")
+    vessel_id: str
+    total_distance_nm: float
+    total_transit_hours: float
+    total_cost_usd: float
+    total_fuel_tonnes: float
+    total_ghg_tonnes: float
+    deadline_hours: float
+    schedule: List[MultiLegScheduleItem]
+    solver_gap_pct: float = Field(
+        ...,
+        description="Relative gap between SA ground state and exact QUBO minimum energy (%)"
+    )
+    model_gap_pct: float = Field(
+        ...,
+        description="Relative gap between QUBO rescored plan and DP exact global optimum (%)"
+    )
+    qubo_variables_count: int = Field(..., description="Total binary decision and slack variables")
+    dp_states_evaluated: int = Field(..., description="Total state transitions evaluated by exact DP")
+    eca_compliance_verified: bool = Field(
+        ...,
+        description="True if all legs strictly satisfy IMO ECA fuel sulfur regulations"
+    )
+    audit_trace: Dict[str, Any] = Field(default_factory=dict, description="Execution telemetry and audit provenance")
+

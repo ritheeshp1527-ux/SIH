@@ -32,9 +32,10 @@ export class EurostatProvider implements IRoutingProvider {
       // @ts-ignore
       let durationHours = routeFeature.properties?.duration || 0;
       
-      // Fallback manual calculation if searoute-ts didn't return duration
-      if (!durationHours && vesselSpeed && vesselSpeed > 0) {
-        durationHours = distanceNm / vesselSpeed;
+      // Default commercial cruising speed to 14.0 knots if unspecified
+      const effectiveSpeed = (vesselSpeed && vesselSpeed > 0) ? vesselSpeed : 14.0;
+      if (!durationHours) {
+        durationHours = distanceNm / effectiveSpeed;
       }
       
       const durationMs = durationHours * 3600000;
@@ -49,7 +50,7 @@ export class EurostatProvider implements IRoutingProvider {
         provider: 'Eurostat SeaRoute (searoute-ts)',
         metadata: {
           draft: vesselDraft,
-          speed: vesselSpeed,
+          speed: effectiveSpeed,
           ...routeFeature.properties
         }
       };
@@ -90,9 +91,10 @@ export class EurostatProvider implements IRoutingProvider {
         const distanceNm = routeFeature.properties?.length || 0;
         let durationHours = routeFeature.properties?.duration || 0;
         
-        // Fallback manual calculation if searoute-ts didn't return duration
-        if (!durationHours && vesselSpeed && vesselSpeed > 0) {
-          durationHours = distanceNm / vesselSpeed;
+        // Default commercial cruising speed to 14.0 knots if unspecified
+        const effectiveSpeed = (vesselSpeed && vesselSpeed > 0) ? vesselSpeed : 14.0;
+        if (!durationHours) {
+          durationHours = distanceNm / effectiveSpeed;
         }
         
         const durationMs = durationHours * 3600000;

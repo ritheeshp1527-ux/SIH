@@ -16,6 +16,13 @@ import pandas as pd
 import pytest
 
 from backend.app.ml.fuel_model import DEFAULT_ARTIFACT_DIR, XGBFuelModel
+from backend.app.ml.train_fuel_model import PROCESSED_CSV_PATH
+from backend.app.ml.fuel_model import DEFAULT_ARTIFACT_DIR
+pytestmark = pytest.mark.skipif(
+    not PROCESSED_CSV_PATH.exists() or not DEFAULT_ARTIFACT_DIR.exists(),
+    reason="Trained XGBoost model artifacts not present on disk"
+)
+
 from backend.app.ml.train_fuel_model import (
     ARTIFACT_DIR,
     PROCESSED_CSV_PATH,

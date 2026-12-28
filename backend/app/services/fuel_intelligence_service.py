@@ -1,9 +1,10 @@
 import json
+import uuid
 from pathlib import Path
 from typing import List, Optional, Dict
 from fastapi import HTTPException
 
-from backend.app.models.vessel import Vessel
+from backend.app.models.vessel import Vessel, CustomVesselCreateRequest
 from backend.app.models.fuel import Fuel
 from backend.app.models.fuel_intelligence import (
     FuelEstimationRequest,
@@ -68,6 +69,11 @@ class FuelIntelligenceService:
             self._fuels: Dict[str, Fuel] = fuels if fuels is not None else self._load_fuels()
             self._legacy_fuels = {}
 
+        self._allow_custom_persistence = (vessels is None)
+        self._custom_vessels_file = Path(__file__).resolve().parent.parent / "data" / "custom_vessels.json"
+        if self._allow_custom_persistence:
+            self._load_custom_vessels_into_registry()
+
     def _load_vessels(self) -> Dict[str, Vessel]:
         vessels_file = self._data_dir / "demo_vessels.json"
         if not vessels_file.exists():
@@ -84,11 +90,102 @@ class FuelIntelligenceService:
             data = json.load(f)
             return {item["id"]: Fuel(**item) for item in data}
 
+    def _read_custom_vessels_disk(self) -> List[Vessel]:
+        if not self._allow_custom_persistence or not self._custom_vessels_file.exists():
+            return []
+        try:
+            with open(self._custom_vessels_file, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            return [Vessel(**item) for item in raw]
+        except Exception:
+            return []
+
+    def _write_custom_vessels_disk(self, custom_list: List[Vessel]) -> None:
+        self._custom_vessels_file.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._custom_vessels_file, "w", encoding="utf-8") as f:
+            json.dump([v.model_dump() for v in custom_list], f, indent=2)
+
+    def _load_custom_vessels_into_registry(self) -> None:
+        for v in self._read_custom_vessels_disk():
+            v.is_custom = True
+            self._vessels[v.id] = v
+
     def get_vessels(self) -> List[Vessel]:
+        if self._allow_custom_persistence:
+            self._load_custom_vessels_into_registry()
         return list(self._vessels.values())
 
     def get_vessel_by_id(self, vessel_id: str) -> Optional[Vessel]:
+        if self._allow_custom_persistence and vessel_id not in self._vessels:
+            self._load_custom_vessels_into_registry()
         return self._vessels.get(vessel_id)
+
+    def register_custom_vessel(self, request: CustomVesselCreateRequest) -> Vessel:
+        """
+        Onboards any user-defined ship into the active fleet registry and persists it
+        so all optimization, weather, and Pareto stages can evaluate it.
+        """
+        if self._allow_custom_persistence:
+            self._load_custom_vessels_into_registry()
+
+        vessel_id = (request.id or "").strip() or f"VES-CUST-{uuid.uuid4().hex[:6].upper()}"
+        if vessel_id in self._vessels:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Vessel ID '{vessel_id}' already exists in fleet catalog."
+            )
+
+        clean_fuels = [f.strip().upper() for f in request.fuel_options if f and f.strip()]
+        if not clean_fuels:
+            raise HTTPException(status_code=400, detail="At least one compatible fuel option is required.")
+
+        # Bridge distillate alias (MGO <-> MDO) across external/demo fuel catalogs
+        active_fuel_ids = set(self._fuels.keys())
+        if "MGO" in clean_fuels and "MGO" not in active_fuel_ids and "MDO" in active_fuel_ids and "MDO" not in clean_fuels:
+            clean_fuels.append("MDO")
+        if "MDO" in clean_fuels and "MDO" not in active_fuel_ids and "MGO" in active_fuel_ids and "MGO" not in clean_fuels:
+            clean_fuels.append("MGO")
+
+        vessel = Vessel(
+            id=vessel_id,
+            name=request.name.strip(),
+            type=request.type.strip(),
+            imo=(request.imo.strip() if request.imo else None),
+            capacity_tonnes=request.capacity_tonnes,
+            min_speed_knots=request.min_speed_knots,
+            max_speed_knots=request.max_speed_knots,
+            engine_power_kw=request.engine_power_kw,
+            fuel_options=clean_fuels,
+            design_draft_m=request.design_draft_m,
+            charter_hire_usd_day=request.charter_hire_usd_day,
+            aux_fuel_tonnes_day=request.aux_fuel_tonnes_day,
+            is_custom=True,
+        )
+
+        self._vessels[vessel.id] = vessel
+        if self._allow_custom_persistence:
+            existing = [v for v in self._read_custom_vessels_disk() if v.id != vessel.id]
+            existing.append(vessel)
+            self._write_custom_vessels_disk(existing)
+        return vessel
+
+    def delete_custom_vessel(self, vessel_id: str) -> bool:
+        """
+        Removes a user-registered custom vessel. Built-in reference vessels are protected.
+        """
+        if self._allow_custom_persistence:
+            self._load_custom_vessels_into_registry()
+        vessel = self._vessels.get(vessel_id)
+        if not vessel:
+            raise HTTPException(status_code=404, detail=f"Vessel '{vessel_id}' not found.")
+        if not vessel.is_custom:
+            raise HTTPException(status_code=400, detail=f"Built-in reference vessel '{vessel_id}' cannot be deleted.")
+
+        del self._vessels[vessel_id]
+        if self._allow_custom_persistence:
+            remaining = [v for v in self._read_custom_vessels_disk() if v.id != vessel_id]
+            self._write_custom_vessels_disk(remaining)
+        return True
 
     def get_fuels(self, port: Optional[str] = None, allow_fallback: bool = True) -> List[Fuel]:
         if port and self._ingestion is not None:

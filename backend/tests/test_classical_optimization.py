@@ -312,8 +312,8 @@ def test_no_double_counting_of_environmental_factor(eval_service):
         cargo_weight_tonnes=50000.0,
         sea_state=2
     )
-    expected_fuel = round(baseline_calm * candidate.demo_environmental_fuel_factor, 2)
-    assert candidate.fuel_consumption_tonnes == pytest.approx(expected_fuel, rel=1e-2)
+    expected_propulsion_fuel = round(baseline_calm * candidate.demo_environmental_fuel_factor, 2)
+    assert candidate.propulsion_fuel_tonnes == pytest.approx(expected_propulsion_fuel, rel=1e-2)
 
 # 15. Per-vessel best results populated for all eligible vessels
 def test_per_vessel_best_results_populated(optimizer, base_request):

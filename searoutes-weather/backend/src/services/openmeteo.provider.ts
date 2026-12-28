@@ -15,6 +15,10 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
   private readonly WEATHER_API_URL = 'https://api.open-meteo.com/v1/forecast';
   private readonly MARINE_API_URL = 'https://marine-api.open-meteo.com/v1/marine';
 
+  // In-memory LRU / TTL Cache
+  private static cache = new Map<string, { timestamp: number; weather: any; marine: any }>();
+  private readonly CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
   public async getEnvironmentalData(
     geometry: GeoJSON.LineString,
     departureTime: Date,
@@ -22,16 +26,20 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
     totalDistanceM: number,
     totalDurationMs: number
   ): Promise<{ points: EnvironmentalPoint[], rawData: any }> {
-    
+    // Defensive fallback: if totalDurationMs is missing or 0, calculate from distance and cruising speed (14 kn)
+    const effectiveDurationMs = totalDurationMs > 0 
+      ? totalDurationMs 
+      : ((totalDistanceM / 1852) / (vesselSpeedKts && vesselSpeedKts > 0 ? vesselSpeedKts : 14.0)) * 3600000;
+
     // 1. Sample the route
-    const sampledPoints = this.sampleRoute(geometry, totalDistanceM, totalDurationMs, departureTime);
+    const sampledPoints = this.sampleRoute(geometry, totalDistanceM, effectiveDurationMs, departureTime);
 
     if (sampledPoints.length === 0) {
       return { points: [], rawData: null };
     }
 
     // 2. Calculate Forecast Horizons
-    const totalDaysNeeded = Math.ceil((departureTime.getTime() - Date.now() + totalDurationMs) / 86400000);
+    const totalDaysNeeded = Math.ceil((departureTime.getTime() - Date.now() + effectiveDurationMs) / 86400000);
     const weatherForecastDays = Math.max(1, Math.min(totalDaysNeeded, 16));
     const marineForecastDays = Math.max(1, Math.min(totalDaysNeeded, 8));
 
@@ -39,12 +47,20 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
     const latitudes = sampledPoints.map(p => p.lat).join(',');
     const longitudes = sampledPoints.map(p => p.lon).join(',');
 
+    // Cache key based on coordinates signature and forecast horizon
+    const cacheKey = `${latitudes}_${longitudes}_w${weatherForecastDays}_m${marineForecastDays}`;
+    const cached = OpenMeteoEnvironmentalProvider.cache.get(cacheKey);
+    const now = Date.now();
+
     let weatherResponse = null;
     let marineResponse = null;
 
-    // 3. Perform API Requests in parallel
-    try {
-      const [weatherRes, marineRes] = await Promise.all([
+    if (cached && (now - cached.timestamp < this.CACHE_TTL_MS)) {
+      weatherResponse = cached.weather;
+      marineResponse = cached.marine;
+    } else {
+      // 3. Perform API Requests in parallel with timeout and resilient fault-tolerance
+      const [weatherSettled, marineSettled] = await Promise.allSettled([
         axios.get(this.WEATHER_API_URL, {
           params: {
             latitude: latitudes,
@@ -52,7 +68,8 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
             hourly: 'wind_speed_10m,wind_direction_10m',
             forecast_days: weatherForecastDays,
             cell_selection: 'sea'
-          }
+          },
+          timeout: 8000
         }),
         axios.get(this.MARINE_API_URL, {
           params: {
@@ -61,14 +78,42 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
             hourly: 'wave_height,wave_direction,ocean_current_velocity,ocean_current_direction',
             forecast_days: marineForecastDays,
             cell_selection: 'sea'
-          }
+          },
+          timeout: 8000
         })
       ]);
-      weatherResponse = weatherRes.data;
-      marineResponse = marineRes.data;
-    } catch (error) {
-      console.error('Open-Meteo API Error:', error);
-      throw new Error('Failed to fetch environmental data from Open-Meteo');
+
+      if (weatherSettled.status === 'fulfilled') {
+        weatherResponse = weatherSettled.value.data;
+      } else {
+        console.warn('Open-Meteo Weather API warning/error:', weatherSettled.reason?.message || weatherSettled.reason);
+      }
+
+      if (marineSettled.status === 'fulfilled') {
+        marineResponse = marineSettled.value.data;
+      } else {
+        console.warn('Open-Meteo Marine API warning/error:', marineSettled.reason?.message || marineSettled.reason);
+      }
+
+      // If both completely failed and neither gave data, fail gracefully per contract
+      if (!weatherResponse && !marineResponse) {
+        const primaryError = (weatherSettled as any).reason || (marineSettled as any).reason;
+        console.error('Open-Meteo API Error:', primaryError);
+        throw new Error('Failed to fetch environmental data from Open-Meteo');
+      }
+
+      // Store in memory cache
+      OpenMeteoEnvironmentalProvider.cache.set(cacheKey, {
+        timestamp: now,
+        weather: weatherResponse,
+        marine: marineResponse,
+      });
+
+      // Prune cache if it exceeds 100 entries
+      if (OpenMeteoEnvironmentalProvider.cache.size > 100) {
+        const firstKey = OpenMeteoEnvironmentalProvider.cache.keys().next().value;
+        if (firstKey) OpenMeteoEnvironmentalProvider.cache.delete(firstKey);
+      }
     }
 
     // 4. Normalize
@@ -109,6 +154,36 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
           point.oceanCurrentDirection = mData.ocean_current_direction[timeIndex] ?? undefined;
         }
       }
+
+      // Climatology Fallback for Horizon > 8-10 Days or unmasked ocean voids
+      const forecastLimitMs = 8 * 86400000;
+      const timeSinceDepMs = sample.timestamp.getTime() - departureTime.getTime();
+      let isClimatology = false;
+
+      if (
+        timeSinceDepMs > forecastLimitMs ||
+        point.waveHeight === undefined ||
+        point.oceanCurrentVelocity === undefined ||
+        point.windSpeed === undefined
+      ) {
+        const clim = this.getSeasonalClimatology(sample.lat, sample.lon, sample.timestamp);
+        if (point.waveHeight === undefined || timeSinceDepMs > forecastLimitMs) {
+          point.waveHeight = clim.waveHeight;
+          point.waveDirection = clim.waveDirection;
+          isClimatology = true;
+        }
+        if (point.oceanCurrentVelocity === undefined || timeSinceDepMs > forecastLimitMs) {
+          point.oceanCurrentVelocity = clim.oceanCurrentVelocity;
+          point.oceanCurrentDirection = clim.oceanCurrentDirection;
+          isClimatology = true;
+        }
+        if (point.windSpeed === undefined) {
+          point.windSpeed = clim.windSpeed;
+          point.windDirection = clim.windDirection;
+          isClimatology = true;
+        }
+      }
+      point.isClimatology = isClimatology;
 
       // Calculate local bearing
       let localBearing: number | null = null;
@@ -237,5 +312,99 @@ export class OpenMeteoEnvironmentalProvider implements IEnvironmentalProvider {
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
     return R * c;
+  }
+
+  /**
+   * Provides historical seasonal oceanographic normals (climatology)
+   * for waypoints beyond the Open-Meteo 8-10 day live forecast horizon
+   * or where coastal/high-seas marine data is unmasked.
+   */
+  private getSeasonalClimatology(lat: number, lon: number, date: Date): {
+    waveHeight: number;
+    waveDirection: number;
+    oceanCurrentVelocity: number;
+    oceanCurrentDirection: number;
+    windSpeed: number;
+    windDirection: number;
+  } {
+    const month = date.getUTCMonth(); // 0 = Jan, 6 = Jul, etc.
+    const isSummer = month >= 5 && month <= 8;
+    const isWinter = month === 11 || month <= 2;
+
+    // 1. Strait of Malacca / SE Asia (Lat 0-10, Lon 95-105)
+    if (lat >= -5 && lat <= 12 && lon >= 95 && lon <= 110) {
+      return {
+        waveHeight: 0.9,
+        waveDirection: 210,
+        oceanCurrentVelocity: 0.7,
+        oceanCurrentDirection: 310,
+        windSpeed: 10.0,
+        windDirection: 200,
+      };
+    }
+
+    // 2. Northern Indian Ocean / Arabian Sea (Lat 5-25, Lon 55-95)
+    if (lat >= 5 && lat <= 25 && lon >= 55 && lon <= 95) {
+      const hs = isSummer ? 2.8 : 1.4;
+      const windKts = isSummer ? 22.0 : 12.0;
+      const curKts = isSummer ? 1.2 : 0.6;
+      const curDir = isSummer ? 80 : 250;
+      return {
+        waveHeight: hs,
+        waveDirection: isSummer ? 225 : 45,
+        oceanCurrentVelocity: curKts,
+        oceanCurrentDirection: curDir,
+        windSpeed: windKts,
+        windDirection: isSummer ? 225 : 45,
+      };
+    }
+
+    // 3. Red Sea & Suez approaches (Lat 12-30, Lon 32-45)
+    if (lat >= 12 && lat <= 30 && lon >= 32 && lon <= 45) {
+      return {
+        waveHeight: 1.2,
+        waveDirection: 330,
+        oceanCurrentVelocity: 0.4,
+        oceanCurrentDirection: 150,
+        windSpeed: 14.0,
+        windDirection: 330,
+      };
+    }
+
+    // 4. Mediterranean Sea (Lat 30-45, Lon -5-35)
+    if (lat >= 30 && lat <= 45 && lon >= -5 && lon <= 35) {
+      const hs = isWinter ? 1.8 : 1.1;
+      return {
+        waveHeight: hs,
+        waveDirection: 280,
+        oceanCurrentVelocity: 0.5,
+        oceanCurrentDirection: 90,
+        windSpeed: isWinter ? 16.0 : 11.0,
+        windDirection: 290,
+      };
+    }
+
+    // 5. English Channel / North Sea / Atlantic Approaches (Lat 45-60, Lon -15-10)
+    if (lat >= 45 && lat <= 60 && lon >= -15 && lon <= 10) {
+      const hs = isWinter ? 3.2 : 1.8;
+      return {
+        waveHeight: hs,
+        waveDirection: 245,
+        oceanCurrentVelocity: 0.9,
+        oceanCurrentDirection: 60,
+        windSpeed: isWinter ? 22.0 : 14.0,
+        windDirection: 240,
+      };
+    }
+
+    // Global ocean baseline default
+    return {
+      waveHeight: 1.5,
+      waveDirection: 220,
+      oceanCurrentVelocity: 0.5,
+      oceanCurrentDirection: 90,
+      windSpeed: 13.0,
+      windDirection: 230,
+    };
   }
 }

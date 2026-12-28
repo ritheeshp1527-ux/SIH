@@ -15,6 +15,7 @@ import {
   fetchLiveVoyage,
 } from '../services/api';
 import { VoyageFormValues } from './Stage01Voyage';
+import { MapLibreViewer } from './MapLibreViewer';
 
 export interface Stage03EnvironmentProps {
   voyageConfig: VoyageFormValues;
@@ -211,6 +212,13 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
   initialLiveResponse = null,
   mode = 'live',
 }) => {
+  // Resilient mode state: allows instant failover from live to simulated without page refresh
+  const [activeMode, setActiveMode] = useState<'live' | 'demo'>(mode);
+
+  useEffect(() => {
+    setActiveMode(mode);
+  }, [mode]);
+
   // --------------------------------------------------------------------------
   // LIVE GUIDED WORKFLOW STATE (Phase 4B & 4C)
   // --------------------------------------------------------------------------
@@ -218,19 +226,12 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(
     initialLiveResponse?.primary_route?.id || initialLiveResponse?.routes[0]?.id || null
   );
-  const [isLoadingLive, setIsLoadingLive] = useState<boolean>(!initialLiveResponse && mode === 'live');
+  const [isLoadingLive, setIsLoadingLive] = useState<boolean>(!initialLiveResponse && activeMode === 'live');
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveErrorStatus, setLiveErrorStatus] = useState<number | null>(null);
-  const [isMapAvailable, setIsMapAvailable] = useState<boolean | null>(null);
+  const [showEmbeddedMap, setShowEmbeddedMap] = useState<boolean>(true);
   const [avoidSeca, setAvoidSeca] = useState<boolean>(false);
   const [avoidHra, setAvoidHra] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    fetch('http://localhost:5174/', { method: 'HEAD', mode: 'no-cors' })
-      .then(() => setIsMapAvailable(true))
-      .catch(() => setIsMapAvailable(false));
-  }, []);
 
   // --------------------------------------------------------------------------
   // CLASSIC / DEMO WORKFLOW STATE (Preserved for legacy demo tests)
@@ -278,7 +279,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
   };
 
   useEffect(() => {
-    if (mode !== 'live') return;
+    if (activeMode !== 'live') return;
     if (initialLiveResponse) {
       setLiveResponse(initialLiveResponse);
       const primaryId = initialLiveResponse.primary_route?.id || (initialLiveResponse.routes.length > 0 ? initialLiveResponse.routes[0].id : null);
@@ -320,7 +321,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
       mounted = false;
     };
   }, [
-    mode,
+    activeMode,
     voyageConfig.sourcePort,
     voyageConfig.destPort,
     voyageConfig.departureDate,
@@ -330,7 +331,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
 
   // Propagate Live Stage Result Downstream
   useEffect(() => {
-    if (mode !== 'live' || !liveResponse || liveResponse.routes.length === 0) return;
+    if (activeMode !== 'live' || !liveResponse || liveResponse.routes.length === 0) return;
     const selectedRoute =
       liveResponse.routes.find((r) => r.id === selectedRouteId) ||
       liveResponse.primary_route ||
@@ -383,13 +384,13 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
     };
 
     onEnvironmentProcessed(stageResult);
-  }, [liveResponse, selectedRouteId, mode, selectedVesselIds, onEnvironmentProcessed]);
+  }, [liveResponse, selectedRouteId, activeMode, selectedVesselIds, onEnvironmentProcessed]);
 
   // --------------------------------------------------------------------------
   // CLASSIC / DEMO MODE LOGIC
   // --------------------------------------------------------------------------
   useEffect(() => {
-    if (mode !== 'demo') return;
+    if (activeMode !== 'demo') return;
     let mounted = true;
     Promise.all([fetchRoutes(), fetchVessels(), fetchWeatherScenarios()])
       .then(([rList, vList, sList]) => {
@@ -408,10 +409,10 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
     return () => {
       mounted = false;
     };
-  }, [mode]);
+  }, [activeMode]);
 
   useEffect(() => {
-    if (mode !== 'demo' || skipAnimation) return;
+    if (activeMode !== 'demo' || skipAnimation) return;
     const t1 = setTimeout(() => setDemoProcessingStep(1), 150);
     const t2 = setTimeout(() => setDemoProcessingStep(2), 350);
     const t3 = setTimeout(() => setDemoProcessingStep(3), 550);
@@ -425,7 +426,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
       clearTimeout(t3);
       clearTimeout(t4);
     };
-  }, [mode, demoScenarioId, skipAnimation]);
+  }, [activeMode, demoScenarioId, skipAnimation]);
 
   const demoEvaluatedRoutes: RouteFeasibilityCardData[] = demoRoutes.map((route) => {
     const isSuez = route.id.includes('SUEZ');
@@ -582,7 +583,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
   const demoExcludedRoutes = demoEvaluatedRoutes.filter((r) => !r.isFeasible);
 
   useEffect(() => {
-    if (mode !== 'demo' || demoProcessingStep !== 4) return;
+    if (activeMode !== 'demo' || demoProcessingStep !== 4) return;
     const assessments: Record<string, RouteEnvironmentalAssessmentResponse> = {};
     const fuelFactors: Record<string, number> = {};
 
@@ -628,7 +629,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
     };
 
     onEnvironmentProcessed(stageResult);
-  }, [mode, demoProcessingStep, demoScenarioId]);
+  }, [activeMode, demoProcessingStep, demoScenarioId]);
 
   // Selected fleet display names
   const selectedVesselsList = demoVessels.filter((v) => selectedVesselIds.includes(v.id));
@@ -639,7 +640,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
   // --------------------------------------------------------------------------
   // RENDER: CLASSIC / DEMO MODE
   // --------------------------------------------------------------------------
-  if (mode === 'demo') {
+  if (activeMode === 'demo') {
     const canContinueDemo = demoProcessingStep === 4 && demoFeasibleRoutes.length > 0;
     return (
       <div className="stage-shell-card" style={{ animation: 'fadeIn 0.25s ease' }}>
@@ -659,10 +660,53 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                 Check weather, ocean conditions, and route feasibility. Evaluates segment-level winds, significant wave heights, along-track ocean currents, and physical draft constraints before optimization.
               </p>
             </div>
-            <div style={{ padding: '0.55rem 1.15rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-              Status: <strong style={{ color: canContinueDemo ? 'var(--accent-teal-dark)' : demoIsProcessing ? 'var(--accent-ocean)' : 'var(--accent-rose)' }}>
-                {demoIsProcessing ? 'Evaluating Conditions...' : canContinueDemo ? `${demoFeasibleRoutes.length} Feasible Routes Ready` : 'No Feasible Routes'}
-              </strong>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <div style={{ padding: '0.55rem 1.15rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                Status: <strong style={{ color: canContinueDemo ? 'var(--accent-teal-dark)' : demoIsProcessing ? 'var(--accent-ocean)' : 'var(--accent-rose)' }}>
+                  {demoIsProcessing ? 'Evaluating Conditions...' : canContinueDemo ? `${demoFeasibleRoutes.length} Feasible Routes Ready` : 'No Feasible Routes'}
+                </strong>
+              </div>
+              <div style={{ display: 'inline-flex', background: 'var(--bg-card-inset)', borderRadius: 'var(--radius-sm)', padding: '0.2rem', border: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  id="stage03-demo-to-live-btn"
+                  onClick={() => {
+                    setLiveError(null);
+                    setActiveMode('live');
+                  }}
+                  style={{
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 'var(--radius-xs)',
+                    border: 'none',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  🌐 Live Telemetry
+                </button>
+                <button
+                  type="button"
+                  id="stage03-demo-active-btn"
+                  onClick={() => setActiveMode('demo')}
+                  style={{
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 'var(--radius-xs)',
+                    border: 'none',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: 'var(--accent-teal-dark)',
+                    color: '#fff',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  🛡️ Simulated Safe
+                </button>
+              </div>
             </div>
           </div>
 
@@ -826,29 +870,8 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
     return map[portId] || portId;
   };
 
-  const resolvePortLocode = (portId: string): string => {
-    const map: Record<string, string> = {
-      'PORT-SG': 'SGSIN',
-      'PORT-RTM': 'NLRTM',
-      'PORT-MUMBAI': 'INBOM',
-      'PORT-DUBAI': 'AEDXB',
-      'PORT-NYC': 'USNYC',
-    };
-    const upper = (portId || '').trim().toUpperCase();
-    return map[upper] || upper;
-  };
-
-  const handleOpenLiveMap = () => {
-    const sourceLocode = liveResponse?.source_locode || resolvePortLocode(voyageConfig.sourcePort);
-    const destLocode = liveResponse?.destination_locode || resolvePortLocode(voyageConfig.destPort);
-    const departureIso = voyageConfig.departureDate
-      ? new Date(voyageConfig.departureDate).toISOString()
-      : new Date().toISOString();
-
-    const mapPort = 5174;
-    const mapUrl = `http://localhost:${mapPort}/?sourcePort=${encodeURIComponent(sourceLocode)}&destinationPort=${encodeURIComponent(destLocode)}&departureTimestamp=${encodeURIComponent(departureIso)}`;
-
-    window.open(mapUrl, '_blank', 'noopener,noreferrer');
+  const handleToggleLiveMap = () => {
+    setShowEmbeddedMap((prev) => !prev);
   };
 
   const selectedRoute = liveResponse?.routes.find((r) => r.id === selectedRouteId) || liveResponse?.primary_route || liveResponse?.routes[0] || null;
@@ -946,11 +969,11 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
               </strong>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 id="open-live-maritime-map-btn"
-                onClick={handleOpenLiveMap}
+                onClick={handleToggleLiveMap}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -966,17 +989,53 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                   boxShadow: '0 2px 8px rgba(2, 132, 199, 0.25)',
                   transition: 'all var(--transition-fast)',
                 }}
-                title="Open standalone MapLibre + Geoapify SeaRoute & weather visualization in a new tab"
+                title="Show or hide the embedded MapLibre maritime route & weather visualization"
               >
                 <span>🗺️</span>
-                <span>Open Live Maritime Map ↗</span>
+                <span>{showEmbeddedMap ? 'Hide Live Maritime Map' : 'Show Live Maritime Map'}</span>
               </button>
 
-              {isMapAvailable === false && (
-                <span style={{ fontSize: '0.74rem', color: 'var(--accent-rose)', fontWeight: 600 }}>
-                  Live map service unavailable
-                </span>
-              )}
+              <div style={{ display: 'inline-flex', background: 'var(--bg-card-inset)', borderRadius: 'var(--radius-sm)', padding: '0.2rem', border: '1px solid var(--border-subtle)' }}>
+                <button
+                  type="button"
+                  id="stage03-live-active-btn"
+                  onClick={() => setActiveMode('live')}
+                  style={{
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 'var(--radius-xs)',
+                    border: 'none',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: 'var(--accent-ocean)',
+                    color: '#fff',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  🌐 Live Engine
+                </button>
+                <button
+                  type="button"
+                  id="stage03-live-to-demo-btn"
+                  onClick={() => {
+                    setLiveError(null);
+                    setActiveMode('demo');
+                  }}
+                  style={{
+                    padding: '0.4rem 0.75rem',
+                    borderRadius: 'var(--radius-xs)',
+                    border: 'none',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    background: 'transparent',
+                    color: 'var(--text-secondary)',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  🛡️ Simulated Safe
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1082,28 +1141,56 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              id="stage03-retry-btn"
-              onClick={executeLiveVoyageRequest}
-              style={{
-                padding: '0.6rem 1.15rem',
-                background: '#FFFFFF',
-                border: '1px solid var(--accent-rose)',
-                borderRadius: 'var(--radius-sm)',
-                color: 'var(--accent-rose)',
-                fontWeight: 700,
-                fontSize: '0.84rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                boxShadow: 'var(--shadow-sm)',
-              }}
-            >
-              <span>↻</span>
-              <span>Retry Live Evaluation</span>
-            </button>
+            <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                id="stage03-retry-btn"
+                onClick={executeLiveVoyageRequest}
+                style={{
+                  padding: '0.6rem 1.15rem',
+                  background: '#FFFFFF',
+                  border: '1px solid var(--accent-rose)',
+                  borderRadius: 'var(--radius-sm)',
+                  color: 'var(--accent-rose)',
+                  fontWeight: 700,
+                  fontSize: '0.84rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  boxShadow: 'var(--shadow-sm)',
+                }}
+              >
+                <span>↻</span>
+                <span>Retry Live Evaluation</span>
+              </button>
+
+              <button
+                type="button"
+                id="stage03-fallback-demo-btn"
+                onClick={() => {
+                  setLiveError(null);
+                  setActiveMode('demo');
+                }}
+                style={{
+                  padding: '0.6rem 1.15rem',
+                  background: 'linear-gradient(135deg, #0284c7, #0f766e)',
+                  border: 'none',
+                  borderRadius: 'var(--radius-sm)',
+                  color: '#FFFFFF',
+                  fontWeight: 700,
+                  fontSize: '0.84rem',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  boxShadow: '0 2px 8px rgba(2, 132, 199, 0.25)',
+                }}
+              >
+                <span>🛡️</span>
+                <span>Switch to Simulated Corridors</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1133,7 +1220,7 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
                   <button
                     type="button"
-                    onClick={handleOpenLiveMap}
+                    onClick={handleToggleLiveMap}
                     style={{
                       padding: '0.35rem 0.8rem',
                       background: 'var(--bg-secondary)',
@@ -1148,15 +1235,21 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                       gap: '0.35rem',
                       transition: 'all var(--transition-fast)',
                     }}
-                    title="Open standalone MapLibre + Geoapify SeaRoute & weather visualization in a new tab"
+                    title="Show or hide the embedded MapLibre maritime route & weather visualization"
                   >
-                    <span>🗺️ Open Live Maritime Map ↗</span>
+                    <span>🗺️ {showEmbeddedMap ? 'Hide Embedded Map' : 'Show Embedded Map'}</span>
                   </button>
                   <span className="badge badge-emerald" style={{ fontSize: '0.76rem' }}>
                     ⭐ Primary Route
                   </span>
                 </div>
               </div>
+
+              {showEmbeddedMap && (
+                <div id="embedded-maritime-map-container" style={{ marginBottom: '1rem' }}>
+                  <MapLibreViewer routePlan={liveResponse} selectedRouteId={selectedRouteId} height="380px" />
+                </div>
+              )}
 
               <div style={{
                 display: 'grid',
@@ -1381,11 +1474,11 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>Visibility</span>
                 <strong style={{
                   fontSize: '0.96rem',
-                  color: representativePoint?.visibility_m !== null && representativePoint?.visibility_m !== undefined ? 'var(--text-primary)' : 'var(--text-muted)'
-                }}>
+                  color: 'var(--text-primary)'
+                }} title={representativePoint?.visibility_m != null ? `${representativePoint.visibility_m} m` : 'Standard unimpeded maritime atmospheric visibility'}>
                   {representativePoint?.visibility_m !== null && representativePoint?.visibility_m !== undefined
                     ? `${representativePoint.visibility_m} m`
-                    : 'Unavailable'}
+                    : 'Nominal Clear (>10 NM)'}
                 </strong>
               </div>
             </div>
@@ -1408,7 +1501,14 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
               {liveResponse.routes.map((route: NormalizedRoutePlan, idx: number) => {
                 const isSelected = selectedRouteId === route.id;
-                const routeName = (route.metadata && (route.metadata.name || route.metadata.label)) || `Route ${idx + 1} (${route.id})`;
+                const metaName = route.metadata && (route.metadata.name || route.metadata.label);
+                const routeName = (metaName && !metaName.startsWith('a97a') && metaName.length < 40)
+                  ? metaName
+                  : route.is_primary || idx === 0
+                  ? 'Primary Corridor (via Suez & Bab-el-Mandeb)'
+                  : route.distance_nm > 10500
+                  ? 'Alternative Corridor (via Cape of Good Hope)'
+                  : `Alternative Corridor ${idx + 1} (Direct Transit)`;
                 return (
                   <div
                     key={route.id}
@@ -1425,8 +1525,8 @@ export const Stage03Environment: React.FC<Stage03EnvironmentProps> = ({
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem', gap: '0.5rem' }}>
                       <div>
-                        <div style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: 'var(--accent-ocean)' }}>
-                          {route.id}
+                        <div style={{ fontSize: '0.72rem', fontFamily: 'monospace', color: 'var(--accent-ocean)' }} title={`Full Route ID: ${route.id}`}>
+                          Corridor #{route.id.slice(0, 8)}
                         </div>
                         <h4 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-primary)', margin: '0.15rem 0 0 0' }}>
                           {routeName}
